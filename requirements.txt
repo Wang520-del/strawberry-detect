@@ -1,0 +1,11 @@
+streamlit
+ultralytics
+opencv-python-headless
+pandas
+openpyxl
+requests
+pillow
+numpy
+
+
+
