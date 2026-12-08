@@ -606,116 +606,68 @@ with tab_detect:
             os.unlink(tfile.name)
             st.success("✅ 视频检测完成")
 
-    # ---------- 模式4：摄像头实时检测 ----------
+       # ---------- 模式4：摄像头拍照检测（云端/本地通用） ----------
     elif source_type == "摄像头实时检测":
         with col_img:
-            st.subheader("实时摄像头画面")
-            run_camera = st.checkbox("✅ 开启摄像头实时检测", value=False)
-            camera_placeholder = st.empty()
+            st.subheader("摄像头拍照检测")
+            st.caption("调用您本地设备的摄像头，拍照后自动检测，云端和本地均可使用")
+            
+            # 调用浏览器摄像头，拍照后获取图片
+            camera_img = st.camera_input("📷 点击拍照检测")
 
         with col_info:
             st.subheader("💡 AI种植建议")
             ai_right_cam = st.empty()
-            ai_right_cam.caption("对准草莓后自动生成建议，首次需等待几秒")
+            ai_right_cam.caption("拍照完成后自动生成种植建议")
 
-            st.subheader("📊 实时数据")
+            st.subheader("📊 检测结果")
             cam_info = st.empty()
             
             with st.expander("查看目标位置坐标", expanded=False):
                 det_table_placeholder = st.empty()
                 st.caption("坐标对应画面检测框，左上角为原点")
 
-        if run_camera:
-            cap = cv2.VideoCapture(0)
-            if not cap.isOpened():
-                st.error("无法打开摄像头，请检查设备权限和连接")
-            else:
-                frame_idx = 0
-                last_detections = []
-                last_count_dict = {}
-                last_total = 0
-                last_annotated_frame = None
-                first_ai_done = False
+        if camera_img is not None:
+            # 读取摄像头拍摄的图片
+            image = Image.open(camera_img)
+            img_array = np.array(image)
+            img_bgr = cv2.cvtColor(img_array, cv2.COLOR_RGB2BGR)
+            
+            result = detect_image_fast(img_bgr, "摄像头拍摄")
+            
+            st.session_state.latest_count = result["count_dict"]
+            st.session_state.latest_total = result["total"]
+            st.session_state.latest_detections = result["detections"]
+            st.session_state.has_result = True
+            
+            # 自动生成AI建议
+            advice = get_ai_advice_sync(result["count_dict"], result["total"])
+            st.session_state.latest_advice = advice
+            st.session_state.last_ai_gen_time = datetime.now()
+            
+            result_rgb = cv2.cvtColor(result["annotated_bgr"], cv2.COLOR_BGR2RGB)
+            
+            with col_img:
+                st.image(result_rgb, caption="检测结果图", use_column_width=True)
+                st.download_button(
+                    label="💾 下载检测结果图",
+                    data=cv2.imencode('.jpg', result["annotated_bgr"])[1].tobytes(),
+                    file_name="摄像头检测结果.jpg",
+                    mime="image/jpeg",
+                    use_container_width=True
+                )
+            
+            with cam_info.container():
+                st.metric("检测到的草莓总数", result["total"])
+                st.write("**分类统计：**")
+                for cls, cnt in result["count_dict"].items():
+                    st.write(f"- {cls}：{cnt} 个")
+                
+                if result["detections"]:
+                    det_table_placeholder.dataframe(result["detections"], use_container_width=True)
+            
+            ai_right_cam.info(st.session_state.latest_advice)
 
-                while run_camera:
-                    ret, frame = cap.read()
-                    if not ret:
-                        st.error("读取摄像头画面失败")
-                        break
-
-                    frame_idx += 1
-                    if frame_idx % frame_skip == 0:
-                        h, w = frame.shape[:2]
-                        scale = INFER_WIDTH / w
-                        infer_h = int(h * scale)
-                        infer_frame = cv2.resize(frame, (INFER_WIDTH, infer_h))
-
-                        results = model.predict(infer_frame, conf=conf_threshold, iou=iou_threshold)
-                        annotated_frame = frame.copy()
-                        annotator = Annotator(annotated_frame, line_width=2, font_size=0.5)
-
-                        det_count = 0
-                        count_dict = {}
-                        detections = []
-                        for result in results:
-                            det_count = len(result.boxes)
-                            for box in result.boxes:
-                                xyxy = box.xyxy[0].cpu().numpy() / scale
-                                cls_id = int(box.cls.item())
-                                cls_name = class_names[cls_id]
-                                label = f"{cls_name} {box.conf.item():.2f}"
-                                count_dict[cls_name] = count_dict.get(cls_name, 0) + 1
-                                detections.append({
-                                    "类别": cls_name,
-                                    "置信度": round(box.conf.item(), 2),
-                                    "左上角(x,y)": f"{int(xyxy[0])}, {int(xyxy[1])}",
-                                    "右下角(x,y)": f"{int(xyxy[2])}, {int(xyxy[3])}"
-                                })
-                                annotator.box_label(xyxy, label, color=colors(cls_id, True))
-                        
-                        last_detections = detections
-                        last_count_dict = count_dict
-                        last_total = det_count
-                        last_annotated_frame = annotator.result()
-
-                        st.session_state.latest_count = count_dict
-                        st.session_state.latest_total = det_count
-                        st.session_state.has_result = True
-
-                        # 自动生成AI逻辑
-                        now = datetime.now()
-                        if auto_ai_enable and det_count > 0:
-                            if not first_ai_done:
-                                ai_right_cam.info("⏳ 正在生成首次建议，请稍候...")
-                                advice = get_ai_advice_sync(count_dict, det_count)
-                                st.session_state.latest_advice = advice
-                                st.session_state.last_ai_gen_time = now
-                                first_ai_done = True
-                                ai_right_cam.info(advice)
-                            else:
-                                time_diff = (now - st.session_state.last_ai_gen_time).total_seconds()
-                                if time_diff >= ai_interval:
-                                    advice = get_ai_advice_sync(count_dict, det_count)
-                                    st.session_state.latest_advice = advice
-                                    st.session_state.last_ai_gen_time = now
-                                    ai_right_cam.info(advice)
-
-                    if last_annotated_frame is not None:
-                        frame_rgb = cv2.cvtColor(last_annotated_frame, cv2.COLOR_BGR2RGB)
-                        camera_placeholder.image(frame_rgb, use_column_width=True)
-                    else:
-                        camera_placeholder.image(frame, use_column_width=True)
-
-                    cam_info.metric("当前画面草莓数", last_total)
-                    if last_detections:
-                        det_table_placeholder.dataframe(last_detections, use_container_width=True)
-
-                    if first_ai_done and st.session_state.latest_advice:
-                        ai_right_cam.info(st.session_state.latest_advice)
-
-                cap.release()
-                st.session_state.latest_advice = ""
-                st.session_state.has_result = False
 
 # ====================== 9. 数据统计页面 ======================
 with tab_stats:
